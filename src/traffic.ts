@@ -4,10 +4,13 @@ import {
   SPAWN,
   along,
   angleDiff,
+  capsuleContact,
   clamp,
   coastId,
+  confine,
   direction,
   distance,
+  forward,
   heading,
   id,
   inset,
@@ -112,6 +115,7 @@ export class TrafficCar {
   readonly color: number
   readonly kind: 0 | 1 | 2
   private pass = Infinity
+  private deflection = 0
 
   constructor(lane: Lane, s: number, cruise: number, color: number, kind: 0 | 1 | 2) {
     this.lane = lane
@@ -143,7 +147,16 @@ export class TrafficCar {
   // same manoeuvre if the parked driver starts moving during the pass.
   private offset(ahead: number) {
     const t = clamp((48 - Math.abs(this.pass - ahead)) / 36)
-    return this.lane.adjacent * t * t * (3 - 2 * t)
+    return this.lane.adjacent * t * t * (3 - 2 * t) + this.deflection * clamp(1 - ahead / 16)
+  }
+
+  // Let the driver give a little space if the coupe is squeezed against
+  // a guardrail, then ease the car back into its lane after contact ends.
+  giveSpace(metres: number) {
+    const before = this.deflection
+    this.deflection = clamp(before + metres, -0.7, 0.7)
+    this.x += (this.deflection - before) * Math.cos(this.yaw)
+    this.z += (this.deflection - before) * Math.sin(this.yaw)
   }
 
   advance(dt: number) {
@@ -153,6 +166,10 @@ export class TrafficCar {
     this.speed += clamp(target - this.speed, -8 * dt, 2.45 * dt)
     this.pass -= this.speed * dt
     if (this.pass < -48) this.pass = Infinity
+    if (this.deflection) {
+      this.deflection *= Math.exp(-2.4 * dt)
+      if (Math.abs(this.deflection) < 0.001) this.deflection = 0
+    }
     this.s = (this.s + this.speed * dt) % this.lane.length
     const i = this.s * this.lane.scale,
       j = Math.floor(i),
@@ -162,7 +179,7 @@ export class TrafficCar {
     this.x = a.x + (b.x - a.x) * f
     this.z = a.z + (b.z - a.z) * f
     let yaw = a.yaw + angleDiff(b.yaw, a.yaw) * f
-    if (this.pass < 48) {
+    if (this.pass < 48 || this.deflection) {
       this.x += this.offset(0) * Math.cos(yaw)
       this.z += this.offset(0) * Math.sin(yaw)
       yaw += Math.atan((this.offset(1) - this.offset(-1)) * 0.5)
@@ -195,7 +212,7 @@ export class TrafficCar {
     }
     for (let i = 0; i < LOOK; i++) {
       const station = lane.stations[Math.round((this.s + 2 * i) * lane.scale) % lane.stations.length]
-      const shift = this.pass === Infinity ? 0 : this.offset(2 * i)
+      const shift = this.pass === Infinity && !this.deflection ? 0 : this.offset(2 * i)
       const x = (this.track[2 * i] = station.x + (shift && shift * Math.cos(station.yaw)))
       const z = (this.track[2 * i + 1] = station.z + (shift && shift * Math.sin(station.yaw)))
       const dx = x - player.x,
@@ -249,56 +266,35 @@ function giveWay(a: TrafficCar, b: TrafficCar) {
   }
 }
 
-/** Closest of the two vehicles' capsule samples, with a moving rear contact. */
-function contact(player: Car, other: TrafficCar, dx: number, dz: number) {
-  const fx = Math.sin(player.yaw),
-    fz = -Math.cos(player.yaw)
-  const tx = Math.sin(other.yaw),
-    tz = -Math.cos(other.yaw)
-  let r2 = 2.08 ** 2,
-    nx = 0,
-    nz = 0
-  for (let i = -1; i <= 1; i++) {
-    for (let j = -1; j <= 1; j++) {
-      const x = dx + fx * i * 1.31 - tx * j * 1.23
-      const z = dz + fz * i * 1.31 - tz * j * 1.23
-      const d2 = x * x + z * z
-      if (d2 < r2) {
-        r2 = d2
-        nx = x
-        nz = z
-      }
-    }
+function contact(player: Car, other: TrafficCar) {
+  const axis = forward(other.yaw)
+  const hit = capsuleContact(player, forward(player.yaw), other, axis, -1.23, 1.23, 2.08)
+  if (!hit) return 0
+  const { nx, nz, depth, arm } = hit
+  player.x += nx * (depth + 0.001)
+  player.z += nz * (depth + 0.001)
+  // Traffic follows its lane. Only the impulse along that lane can change
+  // its speed; a door-to-door brush should leave both cars rolling.
+  const body = {
+    normal: nx * axis.x + nz * axis.z,
+    tangent: nx * axis.z - nz * axis.x,
+    speed: other.speed,
+    limit: other.cruise + 9,
   }
-  if (r2 === 2.08 ** 2) return 0
-  const size = Math.sqrt(r2)
-  if (size < 0.0001) {
-    nx = -tz
-    nz = tx
-  } else {
-    nx /= size
-    nz /= size
-  }
-  player.x += nx * (2.081 - size)
-  player.z += nz * (2.081 - size)
-  const along = nx * tx + nz * tz
-  const closing = Math.max(0, other.speed * along - player.vx * nx - player.vz * nz)
-  if (along < -0.55) {
-    // Rear contact transfers some momentum to the lead vehicle instead of
-    // treating it as a stationary roadblock.
-    player.vx -= other.speed * tx
-    player.vz -= other.speed * tz
-    player.collide(nx, nz, 0.08)
-    player.vx += other.speed * tx
-    player.vz += other.speed * tz
-    other.speed = Math.min(other.cruise + 9, other.speed + closing * 0.45)
-  } else {
-    player.collide(nx, nz, 0.15)
-    other.speed = 0
+  const closing = player.collide(nx, nz, 0.1, arm, body)
+  other.speed = body.speed
+  if (closing > 4 && body.normal > -0.5) {
+    if (other.speed < 1.5) other.speed = 0
     other.wait = Math.max(other.wait, 0.9)
     other.braking = true
   }
-  return closing
+  // If a kerb blocks separation, let the other car take up the remaining
+  // space along the lane's lateral axis, avoiding a tug-of-war each tick.
+  const x = player.x, z = player.z
+  const wall = confine(player)
+  const blocked = (x - player.x) * nx + (z - player.z) * nz
+  if (blocked > 0 && Math.abs(body.tangent) > 0.25) other.giveSpace(blocked / body.tangent)
+  return Math.max(closing, wall)
 }
 
 export class Traffic {
@@ -363,7 +359,7 @@ export class Traffic {
         dz = player.z - car.z
       const dist2 = dx * dx + dz * dz
       if (dist2 > 110) continue
-      if (dist2 < 22) impact = Math.max(impact, contact(player, car, dx, dz))
+      if (dist2 < 22) impact = Math.max(impact, contact(player, car))
       if (this.hornCooldown <= 0) {
         const closing =
           (Math.sin(car.yaw) * car.speed - player.vx) * dx + (-Math.cos(car.yaw) * car.speed - player.vz) * dz

@@ -21,6 +21,7 @@ import {
 
 type Pose = Point & { yaw: number }
 type Gate = Pose & { at: number }
+type Bend = { at: number; end: number; right: boolean; speed: number }
 export interface RaceRoute {
   name: string
   description: string
@@ -29,7 +30,7 @@ export interface RaceRoute {
   gates: Gate[]
   length: number
   pace: number
-  bends: { at: number; right: boolean }[]
+  bends: Bend[]
   runout: Path
 }
 
@@ -38,6 +39,30 @@ function poseAt(line: Path, s: number): Pose {
   // Average the tangent over a wheelbase on either side for continuous steering.
   p.yaw = heading(direction(line.at(s - 2.7), line.at(s + 2.7)))
   return p
+}
+
+// Slower turns always merit a direction preview. Faster arcs only appear
+// when approaching above their safe speed.
+const PREVIEW_SPEED = 50
+
+// A long sweeper can exceed the car's lateral grip even though none of its
+// individual road segments is a sharp corner. Estimate curvature over 40 m,
+// then give the driver one advisory for the whole arc. These do not add gates.
+function sweepers(line: Path, corners: Bend[], speedLimit: number) {
+  const arcs: Bend[] = []
+  const tangent = (s: number) => heading(direction(line.at(s - 7), line.at(s + 7)))
+  for (let s = 20; s < line.length - 20; s += 5) {
+    const turn = angleDiff(tangent(s + 20), tangent(s - 20))
+    const speed = Math.sqrt((11 * 40) / Math.abs(turn))
+    if (speed > speedLimit || corners.some((b) => Math.abs(b.at - s) < 55)) continue
+    const right = turn > 0
+    const last = arcs[arcs.length - 1]
+    if (last && last.right === right && s - last.end < 40) {
+      last.speed = Math.min(last.speed, speed)
+      last.end = s
+    } else arcs.push({ at: s, end: s, right, speed })
+  }
+  return arcs
 }
 
 function route(
@@ -96,11 +121,19 @@ function route(
   const gates: Gate[] = []
   // A turn leads to a gate on the exit. The previous gate gives the player a
   // full braking zone before the turn instead of pointing straight into a wall.
-  const bends = turns.map((i) => {
+  const corners = turns.map((i) => {
     const at = line.distances[i + firstSection - skipped]
-    return { at, right: angleDiff(line.at(at + 22).yaw, line.at(at - 22).yaw) > 0 }
+    const turn = angleDiff(line.at(at + 22).yaw, line.at(at - 22).yaw)
+    // About 32 m of usable arc across a junction. A tighter turn needs
+    // a little more braking before the driver can get back on the power.
+    const speed = Math.min(17, Math.sqrt((14 * 32) / Math.abs(turn)))
+    return { at, end: at, right: turn > 0, speed }
   })
-  const exits = bends.map((bend) => bend.at + 50)
+  // Find long, fast arcs separately so the shallow shoulders of a sharper
+  // turn don't change its entry or hide the next cue. Ignore sub-second kinks.
+  const fast = sweepers(line, corners, 71).filter((b) => b.speed > PREVIEW_SPEED && b.end - b.at >= b.speed)
+  const bends = [...corners, ...sweepers(line, corners, PREVIEW_SPEED), ...fast].sort((a, b) => a.at - b.at)
+  const exits = corners.map((bend) => bend.at + 50)
   let previous = 0
   for (const exit of [...exits, line.length]) {
     const d = exit - previous
@@ -270,7 +303,7 @@ export class Race {
   travelled = 0
   wrongWay = false
   brakeForTurn = false
-  bend?: RaceRoute['bends'][number]
+  bend?: Bend
   rivals: Rival[]
   private line: Path
   private previous: Point
@@ -285,6 +318,44 @@ export class Race {
   resetPoint(): Pose {
     if (!this.next) return { ...this.route.start }
     return poseAt(this.line, this.route.gates[this.next - 1].at + 3)
+  }
+
+  private guide(speed: number) {
+    const previous = this.bend
+    const brakingFor = this.brakeForTurn ? previous : undefined
+    this.bend = undefined
+    this.brakeForTurn = false
+    if (this.wrongWay) return
+    for (const bend of this.route.bends) {
+      const sweeper = bend.end > bend.at
+      const remaining = bend.end - this.travelled
+      if (remaining < (sweeper ? 0 : -6)) continue
+      // Once red, stay red down to the advisory speed. This avoids flicker
+      // when firm braking puts the car briefly ahead of the braking curve.
+      const active = brakingFor === bend && speed > bend.speed
+      const ahead = bend.at - this.travelled
+      // Once the next cue takes over, don't bring back a turn already underway.
+      if (ahead < 0 && previous && previous.at > bend.at) continue
+      // Budget 12.5 m/s² with steering in reserve, 400 ms to react and
+      // room to turn in. At nitro speeds this can exceed the usual 190 m.
+      const brakingZone = (speed ** 2 - bend.speed ** 2) / (2 * 12.5) + speed * 0.4 + 12
+      if (!active && ahead > Math.max(190, brakingZone)) return
+      // Once in an arc or within a second of its exit, the driver is committed.
+      // Warn again only for a meaningful speed increase with time to brake.
+      const turning = sweeper && (ahead < 0 || remaining < speed)
+      const margin = turning ? Math.max(3, bend.speed * 0.1) : 3
+      const canWarn = remaining >= speed * (turning ? 0.65 : 0.35)
+      const warn = active || (canWarn && speed > bend.speed + margin && ahead <= brakingZone)
+      // Preview a gentle bend only when the driver needs to brake before it.
+      // Once visible, keep its direction through the arc even as speed falls.
+      if (bend.speed > PREVIEW_SPEED && previous !== bend && (ahead < 0 || !warn)) continue
+      // Keep the current direction through the arc unless braking for the
+      // following turn is already due. An active warning always takes priority.
+      if (this.bend && !warn) return
+      this.bend = bend
+      this.brakeForTurn = warn
+      if (warn || ahead >= 0) return
+    }
   }
 
   // Project only within the active sector. Parallel streets, the next corner
@@ -346,9 +417,7 @@ export class Race {
     this.wrongWay =
       distance(nearest, player) > 25 ||
       (player.speed > 2 && Math.abs(angleDiff(nearest.yaw, player.yaw)) > 2.15)
-    this.bend = this.route.bends.find((b) => b.at > progress - 6 && b.at < progress + 190)
-    const brakingZone = (player.speed ** 2 - 15 ** 2) / 22 + player.speed * 0.39 + 11
-    this.brakeForTurn = !!this.bend && player.speed > 17 && this.bend.at - progress < brakingZone
+    this.guide(player.speed)
     this.place = 1
     for (const rival of this.rivals) {
       rival.update(this.time)

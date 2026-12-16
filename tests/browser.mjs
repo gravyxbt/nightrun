@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { mkdirSync } from 'node:fs'
 import { chromium } from 'playwright-core'
+import { verifyHandling } from './handling.mjs'
 
 const browser = await chromium.launch({
   ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
@@ -183,6 +184,7 @@ try {
   assert.equal(await mobile.locator('#checkpoint').textContent(), '1 / 49')
   await mobile.close()
   console.log('Phone, landscape map, multi-touch driving and coast race passed.')
+  await verifyHandling(openGame)
   assert.deepEqual(errors, [])
   console.log('No external asset requests, page errors or WebGL errors.')
 } finally {

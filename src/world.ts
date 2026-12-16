@@ -227,6 +227,7 @@ const key = (x: number, z: number) => x * 4096 + z
 export function addBarrier(a: Point, b: Point) {
   const dir = direction(a, b)
   const wall = { a, b, dir, length: distance(a, b), normal: point(dir.z, -dir.x) }
+  if (!wall.length) return
   for (let i = Math.floor((Math.min(a.x, b.x) - 5) / 32); i <= Math.floor((Math.max(a.x, b.x) + 5) / 32); i++)
     for (
       let j = Math.floor((Math.min(a.z, b.z) - 5) / 32);
@@ -248,35 +249,73 @@ for (const b of blocks) {
 }
 interface Vehicle extends Point {
   yaw: number
-  collide(nx: number, nz: number, restitution?: number): number
+  collide(nx: number, nz: number, restitution?: number, arm?: number): number
 }
-// Resolve a capsule against the actual rounded city blocks. Split into three contacts
-// to catch an angled front corner as well as a broadside slide.
+
+const CAPSULE_ARM = 1.32
+const WALL_RADIUS = 1.08
+
+/** Closest points between the coupe's centre segment and another segment.
+ * The latter is a wall edge or a second car. A continuous side lets a bumper
+ * slide all the way along a door without catching between sample circles. */
+export function capsuleContact(
+  car: Point,
+  f: Point,
+  origin: Point,
+  axis: Point,
+  lo: number,
+  hi: number,
+  radius: number,
+) {
+  const dx = car.x - origin.x,
+    dz = car.z - origin.z
+  const alongCar = dx * f.x + dz * f.z,
+    alongAxis = dx * axis.x + dz * axis.z
+  const c = dot(f, axis),
+    denom = 1 - c * c
+  // Start at the intersection of the supporting lines (centre for parallel
+  // segments), then clamp each projection to the corresponding endpoints.
+  const closest = denom > 1e-9 ? clamp((c * alongAxis - alongCar) / denom, -CAPSULE_ARM, CAPSULE_ARM) : 0
+  const t = clamp(alongAxis + c * closest, lo, hi)
+  let arm = clamp(c * t - alongCar, -CAPSULE_ARM, CAPSULE_ARM)
+  const x = dx + f.x * arm - axis.x * t,
+    z = dz + f.z * arm - axis.z * t
+  const d2 = x * x + z * z
+  if (d2 >= radius * radius) return null
+  const distance = Math.sqrt(d2)
+  if (distance > 1e-6)
+    return { nx: x / distance, nz: z / distance, depth: radius - distance, arm }
+
+  // Intersecting centre segments can occur after resetting into traffic.
+  // Resolve to the nearer side, including the part of the car across the axis.
+  const offset = dx * axis.z - dz * axis.x
+  const sign = offset < 0 ? -1 : 1
+  const nx = axis.z * sign,
+    nz = -axis.x * sign
+  const slope = f.x * nx + f.z * nz
+  arm = -Math.sign(slope) * CAPSULE_ARM
+  return { nx, nz, depth: radius - Math.abs(offset) - arm * slope, arm }
+}
+
 export function confine(car: Vehicle) {
   const nearby = walls.get(key(Math.floor(car.x / 32), Math.floor(car.z / 32)))
   if (!nearby) return 0
   const f = forward(car.yaw)
   let hit = 0
   for (const wall of nearby) {
-    for (let i = -1; i <= 1; i++) {
-      const dx = car.x + f.x * i * 1.32 - wall.a.x,
-        dz = car.z + f.z * i * 1.32 - wall.a.z
-      const t = clamp(dx * wall.dir.x + dz * wall.dir.z, 0, wall.length)
-      const x = dx - t * wall.dir.x,
-        z = dz - t * wall.dir.z
-      const d = x * x + z * z
-      if (d >= 1.08 * 1.08) continue
-      const size = Math.sqrt(d) || 1
-      let nx = x / size,
-        nz = z / size
-      if (nx * wall.normal.x + nz * wall.normal.z < 0) {
-        nx = wall.normal.x
-        nz = wall.normal.z
-      }
-      car.x += nx * (1.081 - size)
-      car.z += nz * (1.081 - size)
-      hit = Math.max(hit, car.collide(nx, nz, 0.15))
+    const contact = capsuleContact(car, f, wall.a, wall.dir, 0, wall.length, WALL_RADIUS)
+    if (!contact) continue
+    let { nx, nz, depth, arm } = contact
+    if (nx * wall.normal.x + nz * wall.normal.z < 0) {
+      nx = wall.normal.x
+      nz = wall.normal.z
+      const slope = dot(f, wall.normal)
+      arm = -Math.sign(slope) * CAPSULE_ARM
+      depth = WALL_RADIUS - (car.x - wall.a.x) * nx - (car.z - wall.a.z) * nz - arm * slope
     }
+    car.x += nx * (depth + 0.001)
+    car.z += nz * (depth + 0.001)
+    hit = Math.max(hit, car.collide(nx, nz, 0.15, arm))
   }
   return hit
 }
@@ -299,8 +338,8 @@ export function nearestRoad(p: Point, yaw: number) {
   return result
 }
 
-// Road clearance for the scenery generator. Index the street centerlines in
-// 64 m cells so every building corner can be checked after bending the grid.
+// Index street centerlines in 64 m cells for scenery placement and
+// checking the lane ahead after a stalled turn.
 const centerlines = new Map<number, { a: Point; u: Point; length: number }[]>()
 for (const road of roads)
   for (let i = 1; i < road.path.length; i++) {

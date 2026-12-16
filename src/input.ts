@@ -1,4 +1,4 @@
-import type { DriveInput } from './physics.ts'
+import { PHYSICS_STEP, type DriveInput } from './physics.ts'
 
 export type PadAction =
   'pause' | 'camera' | 'reset' | 'up' | 'down' | 'left' | 'right' | 'accept' | 'back' | 'join'
@@ -14,18 +14,19 @@ const actions: [number, PadAction][] = [
   [1, 'back'],
   [4, 'join'],
 ]
-const driveKeys = new Set([
-  'KeyW',
-  'KeyA',
-  'KeyS',
-  'KeyD',
-  'ArrowUp',
-  'ArrowLeft',
-  'ArrowDown',
-  'ArrowRight',
-  'ShiftLeft',
-  'ShiftRight',
-  'Space',
+const drive = { left: 1, right: 2, throttle: 4, brake: 8, handbrake: 16, boost: 32 }
+const driveKeys = new Map([
+  ['KeyW', drive.throttle],
+  ['ArrowUp', drive.throttle],
+  ['KeyA', drive.left],
+  ['ArrowLeft', drive.left],
+  ['KeyS', drive.brake],
+  ['ArrowDown', drive.brake],
+  ['KeyD', drive.right],
+  ['ArrowRight', drive.right],
+  ['ShiftLeft', drive.boost],
+  ['ShiftRight', drive.boost],
+  ['Space', drive.handbrake],
 ])
 
 const deadzone = (value: number, margin: number) =>
@@ -34,6 +35,10 @@ const deadzone = (value: number, margin: number) =>
 export class Controls {
   private keys = new Set<string>()
   private touches = new Map<number, HTMLElement>()
+  private changes: { time: number; held: number }[] = []
+  private held = 0
+  private simulated = 0
+  private pad = { stick: 0, throttle: 0, brake: 0, buttons: 0 }
   private previous = 0
   private blocked = 0
   private onAction: (action: PadAction) => void
@@ -48,9 +53,14 @@ export class Controls {
       )
         return
       event.preventDefault()
-      if (!event.repeat) this.keys.add(event.code)
+      if (!event.repeat) {
+        this.keys.add(event.code)
+        this.capture(event.timeStamp)
+      }
     })
-    window.addEventListener('keyup', (event) => this.keys.delete(event.code))
+    window.addEventListener('keyup', (event) => {
+      if (this.keys.delete(event.code)) this.capture(event.timeStamp)
+    })
     window.addEventListener('blur', () => this.clear())
     window.addEventListener('pagehide', () => this.clear())
     document.addEventListener('visibilitychange', () => {
@@ -64,23 +74,24 @@ export class Controls {
         if (event.button !== 0) return
         event.preventDefault()
         button.setPointerCapture(event.pointerId)
-        this.touch(event.pointerId, button)
+        this.touch(event, button)
       })
       button.addEventListener('pointermove', (event) => {
         if (!this.touches.has(event.pointerId)) return
         // Slide a thumb between controls without lifting the other one.
         const over = document.elementFromPoint(event.clientX, event.clientY)
         const next = over?.closest<HTMLElement>('[data-drive]')
-        if (next) this.touch(event.pointerId, next)
+        if (next) this.touch(event, next)
       })
-      const release = (event: PointerEvent) => this.touch(event.pointerId)
+      const release = (event: PointerEvent) => this.touch(event)
       button.addEventListener('pointerup', release)
       button.addEventListener('pointercancel', release)
       button.addEventListener('lostpointercapture', release)
     }
   }
 
-  private touch(id: number, button?: HTMLElement) {
+  private touch(event: PointerEvent, button?: HTMLElement) {
+    const id = event.pointerId
     const last = this.touches.get(id)
     if (button === last) return
     if (button) {
@@ -88,10 +99,29 @@ export class Controls {
       button.classList.add('held')
     } else this.touches.delete(id)
     if (last && ![...this.touches.values()].includes(last)) last.classList.remove('held')
+    this.capture(event.timeStamp)
+  }
+
+  private capture(time: number) {
+    let held = 0
+    for (const key of this.keys) held |= driveKeys.get(key)!
+    for (const button of this.touches.values()) held |= drive[button.dataset.drive as keyof typeof drive]
+    if (held === this.held) return
+    this.held = held
+    // Normalize epoch-based event times to requestAnimationFrame's time origin.
+    this.changes.push({ time: time > 1e12 ? time - performance.timeOrigin : time, held })
+  }
+
+  /** A road reset keeps held pedals and discards taps from before the reset. */
+  syncHeld() {
+    this.changes.length = 0
+    this.simulated = this.held
   }
 
   clear() {
     this.keys.clear()
+    this.held = 0
+    this.syncHeld()
     this.blocked = this.previous & 3
     for (const button of this.touches.values()) button.classList.remove('held')
     this.touches.clear()
@@ -99,39 +129,40 @@ export class Controls {
     // immediately resume it on the next poll.
   }
 
-  /** Poll even in menus for edge-triggered controller actions, including resume. */
-  read(): DriveInput {
-    const keys = this.keys
-    let left = keys.has('KeyA') || keys.has('ArrowLeft')
-    let right = keys.has('KeyD') || keys.has('ArrowRight')
-    let throttle = +(keys.has('KeyW') || keys.has('ArrowUp'))
-    let brake = +(keys.has('KeyS') || keys.has('ArrowDown'))
-    let handbrake = keys.has('Space')
-    let boost = keys.has('ShiftLeft') || keys.has('ShiftRight')
-    for (const button of this.touches.values()) {
-      switch (button.dataset.drive) {
-        case 'left':
-          left = true
-          break
-        case 'right':
-          right = true
-          break
-        case 'throttle':
-          throttle = 1
-          break
-        case 'brake':
-          brake = 1
-          break
-        case 'handbrake':
-          handbrake = true
-          break
-        case 'boost':
-          boost = true
-          break
-      }
+  private merge(held: number): DriveInput {
+    held |= this.pad.buttons
+    const left = !!(held & drive.left),
+      right = !!(held & drive.right)
+    return {
+      throttle: held & drive.throttle ? 1 : this.pad.throttle,
+      brake: held & drive.brake ? 1 : this.pad.brake,
+      steer: left || right ? +right - +left : this.pad.stick,
+      handbrake: !!(held & drive.handbrake),
+      boost: !!(held & drive.boost),
     }
+  }
 
-    let stick = 0,
+  /** Sample keyboard and touch changes at the end of this fixed physics tick.
+   * Keep taps shorter than one tick, but discard pulses in skipped wall time. */
+  sample(endMs: number, frame: DriveInput): DriveInput {
+    if (!this.changes.length) return frame
+    // An event exactly on a tick boundary belongs to that tick even after
+    // floating-point subtraction of several frames' worth of accumulated time.
+    const through = endMs + 1e-7
+    let tapped = 0
+    while (this.changes.length && this.changes[0].time <= through) {
+      const { time, held } = this.changes.shift()!
+      if (time > through - PHYSICS_STEP * 1000) tapped |= held & ~this.simulated
+      this.simulated = held
+    }
+    return this.merge(this.simulated | tapped)
+  }
+
+  /** Poll once per render, even in menus for edge-triggered controller actions. */
+  read(): DriveInput {
+    let throttle = 0,
+      brake = 0,
+      stick = 0,
       pressed = 0
     let pads: (Gamepad | null)[]
     try {
@@ -147,18 +178,19 @@ export class Controls {
       if (Math.abs(x) > Math.abs(stick)) stick = x * (0.67 + 0.33 * Math.abs(x))
       throttle = Math.max(throttle, deadzone(buttons[7]?.value ?? 0, 0.04))
       brake = Math.max(brake, deadzone(buttons[6]?.value ?? 0, 0.04))
-      boost ||= !!buttons[0]?.pressed
-      handbrake ||= !!buttons[1]?.pressed
-      left ||= !!buttons[14]?.pressed
-      right ||= !!buttons[15]?.pressed
       for (const [index] of actions) if (buttons[index]?.pressed) pressed |= 1 << index
     }
     this.blocked &= pressed
     const down = pressed & ~this.previous
     this.previous = pressed
     for (const [index, action] of actions) if (down & (1 << index)) this.onAction(action)
-    if (this.blocked & 1) boost = false
-    if (this.blocked & 2) handbrake = false
-    return { throttle, brake, steer: left || right ? +right - +left : stick, handbrake, boost }
+    const active = pressed & ~this.blocked
+    let buttons = 0
+    if (active & 1) buttons |= drive.boost
+    if (active & 2) buttons |= drive.handbrake
+    if (active & (1 << 14)) buttons |= drive.left
+    if (active & (1 << 15)) buttons |= drive.right
+    this.pad = { throttle, brake, stick, buttons }
+    return this.merge(this.held)
   }
 }

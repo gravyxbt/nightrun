@@ -39,9 +39,9 @@ Drag across the scene to look around the car, including in the garage. In menus,
 
 In races, brake when the guidance arrows turn red. Once they turn blue, coast until “Now” and steer into the corner. Look for the same warning on fast waterfront curves.
 
-Use short steering taps to change lanes at speed. Hold the brake to reverse from a stop, or press R to return to a road or checkpoint.
+Use short steering taps to change lanes at speed. You can keep steering under heavy braking. If you hit a wall or a stopped car head-on, hold the brake to back away, or steer and accelerate to pull the nose around. Centre the wheel as the nose clears to help the car straighten. Resetting to the road or a checkpoint keeps any pedals you're holding down.
 
-For the fastest exit, straighten the wheels and hold the throttle and nitro together. Braking cuts nitro.
+Nitro also holds the throttle open. On a phone you can slide straight from gas to nitro with one thumb. Straighten the car on exit to get the strongest acceleration.
 
 To drift, start turning at about 55–70 km/h and tap the handbrake. Release it and feed in throttle to hold the slide. Lift or straighten the wheels to regain grip. On a phone, keep your steering thumb down and slide the other thumb from the handbrake to the gas. Link slides before the combo expires. Hard impacts cancel a drift. Sliding through a corner refills nitro faster.
 
@@ -64,7 +64,7 @@ Open the local URL printed by Vite. To test and build the game, run `npm test` f
 
 - `npm test` checks physics, AI, navigation, drifting, collisions, and every race.
 - `npm run build` type-checks the project, creates a static web build in `dist`, and generates the standalone `dist/NIGHTRUN.html`.
-- `npm run test:browser` builds the game and tests the offline file in Chrome. It checks keyboard driving, simulated touch, gamepad menus, camera changes, paint, navigation and race starts. Set `CHROME_PATH` to use a specific Chromium executable.
+- `npm run test:browser` builds the game and tests the offline file in Chrome. It compares speed, gear, and drift scores through the same corner using keyboard, simulated touch, and emulated gamepad inputs at different frame rates. Set `CHROME_PATH` to use a specific Chromium executable.
 - `npm run test:webkit` checks the most recent build in Playwright WebKit. Install the matching browser with `npx playwright-core install webkit` once.
 - `WIDTH=1920 HEIGHT=1080 npm run test:drive` drives Tower Rush in Chrome. It checks all ten gates and the saved result, then reports frame intervals, the finishing position and the internal rendering resolution.
 - `npm run capture -- .playtest/new` captures gameplay, garage, map and touch views in Chrome. The optional `SHOTS=bridge,lineup,drift` filter limits the run. The script uses fixed poses for still scenes and repeatable inputs for driving shots.
@@ -83,9 +83,9 @@ For a new release from the linked workspace, run `npm test`, then `vercel build 
 
 The eight editable Blender scenes in [sources](sources/) cover the Kairi R, both opponents, civilian traffic, buildings, the bay, trees, gantries and people on the promenade. The Python builders in [tools](tools/) export the runtime GLBs to [public/models](public/models/). The city is assembled from reusable Blender pieces in [src/city.ts](src/city.ts). Three civilian body styles each have three trim variants. The people stay on the sidewalks and around the waterfront.
 
-The Three.js renderer combines dynamic environment and planar reflections with volumetric exhaust flames, tire spray and skid marks that follow the rear wheels. The game uses procedural Web Audio and runs the car simulation at 120 Hz.
+The Three.js renderer combines dynamic environment and planar reflections with volumetric exhaust flames, tire spray and skid marks that follow the rear wheels. The game uses procedural Web Audio and interpolates between the 120 Hz physics updates for smooth motion at different display rates.
 
-The Kairi R has a six-speed automatic. The simulation models front and rear tire grip separately. Braking shifts load onto the front tires. Steering response varies with speed, and countersteering assistance helps catch a slide.
+The Kairi R has a six-speed automatic and rear-biased all-wheel drive. Each axle shares its available grip between cornering, braking and acceleration. Braking shifts load onto the front tires. Steering response varies with speed, and stability assistance helps catch a slide as the driver unwinds the wheel. At parking speeds the simulation follows the direction of the wheels while allowing sideways motion from an impact to dissipate.
 
 To regenerate the art on macOS, use Blender 5.3 and Python with Pillow, NumPy and SciPy. Run `npm run models` to rebuild the Blender files, GLBs and foliage. Set `BLENDER` for a custom Blender binary and `TREE_PYTHON` for a Python interpreter with Pillow. Rebuilding overwrites the corresponding generated files.
 
