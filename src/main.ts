@@ -1,6 +1,6 @@
 import './style.css'
 import { Drift } from './drift.ts'
-import { Car } from './physics.ts'
+import { Car, CarFrame, PHYSICS_STEP as step } from './physics.ts'
 import { GameView, graphicsModes, type GraphicsMode } from './gameView.ts'
 import { Traffic } from './traffic.ts'
 import { confine, distance, nearestRoad, SPAWN, type Point } from './world.ts'
@@ -13,7 +13,6 @@ import { solid } from './assets.ts'
 import { routeTo } from './navigation.ts'
 import { logo } from './icons.ts'
 
-const step = 1 / 120
 type Pose = Point & { yaw: number }
 type Settings = { graphics: GraphicsMode; imperial: boolean; muted: boolean; color: number; best: number[]; driftBest: number }
 function loadSettings(): Settings {
@@ -33,6 +32,7 @@ function loadSettings(): Settings {
 
 class Game {
   car = new Car()
+  carFrame = new CarFrame()
   drift = new Drift()
   view = new GameView(get('game') as HTMLCanvasElement)
   traffic = new Traffic()
@@ -99,12 +99,15 @@ class Game {
     this.orbitPointer = null
     this.hud.gpsTarget = this.target
     this.hud.panel(which, this.car, this.race, this.settings.color, this.record)
+    this.carFrame.capture(this.car)
     this.accumulator = 0
     this.dirty = true
     if (!which) (document.activeElement as HTMLElement)?.blur()
   }
   teleport(p: Pose) {
     this.car.reset(p.x, p.z, p.yaw)
+    this.accumulator = 0
+    this.carFrame.capture(this.car)
     this.drift.reset()
     this.view.camYaw = p.yaw
     this.view.shake = this.view.orbit = 0
@@ -222,7 +225,8 @@ class Game {
       case 'reset':
         if (this.panel === 'finish') break
         this.teleport(race ? race.resetPoint() : nearestRoad(car, car.yaw))
-        this.pause(null)
+        if (this.panel) this.pause(null)
+        else this.controls.syncHeld()
         hud.toast(race ? 'Back to checkpoint' : 'Car reset')
         break
       case 'sound':
@@ -420,17 +424,19 @@ class Game {
     this.time += frame
     if (!this.panel) {
       this.accumulator += frame
-      if (input.throttle || input.brake || input.boost) this.started = true
       let hit = 0
-      while (this.accumulator >= step && !this.panel) {
-        this.accumulator -= step
+      while (this.accumulator + 1e-10 >= step && !this.panel) {
+        this.accumulator = Math.max(0, this.accumulator - step)
+        const drive = this.controls.sample(now - this.accumulator * 1000, input)
+        if (drive.throttle || drive.brake || drive.boost) this.started = true
         if (!race || race.time >= 0) {
-          car.step(step, input)
-          hit = Math.max(hit, confine(car))
+          this.carFrame.capture(car)
+          car.step(step, drive)
+          let impact = confine(car)
           if (!race) {
-            hit = Math.max(hit, traffic.step(step, car))
+            impact = Math.max(impact, traffic.step(step, car))
             if (traffic.honk !== null) audio.horn(traffic.honk)
-            const bank = this.drift.step(car, step, hit)
+            const bank = this.drift.step(car, step, impact)
             if (bank) {
               const best = bank > this.settings.driftBest
               if (best) {
@@ -440,6 +446,9 @@ class Game {
               hud.toast((best ? 'Best drift' : 'Drift') + ' · ' + bank.toLocaleString('en-US') + ' pts')
             }
           }
+          // Scoring sees each contact once. Camera, particles and sound use
+          // the strongest hit in this render frame.
+          hit = Math.max(hit, impact)
         }
         if (race) {
           const gate = race.next,
@@ -467,12 +476,12 @@ class Game {
           this.gps = []
         } else this.gps = routeTo(car, dest)
       }
-      audio.update(car, input, dt)
+      audio.update(car, dt)
     }
     const visible = race
       ? []
       : traffic.cars.filter((t) => distance(t, car) < 253).sort((a, b) => distance(a, car) - distance(b, car))
-    view.render(car, visible, frame, race)
+    view.render(this.carFrame.sample(car, this.accumulator), visible, frame, race)
     if (!this.panel)
       hud.update(car, race, view.camera, this.time, this.gps, this.target, this.started, this.drift)
     this.dirty = false

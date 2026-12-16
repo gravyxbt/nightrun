@@ -136,9 +136,10 @@ export class Hud {
     const turn = get('turn'),
       score = get('drift')
     turn.hidden = true
-    score.hidden = !!race || drift.duration < 0.25
+    const points = drift.score
+    score.hidden = !!race || points === 0
     if (!score.hidden) {
-      score.querySelector('b')!.textContent = Math.floor(drift.points).toLocaleString('en-US')
+      score.querySelector('b')!.textContent = points.toLocaleString('en-US')
       score.querySelector('strong')!.textContent = '×' + drift.multiplier
     }
     let label = '',
@@ -276,7 +277,7 @@ export class Hud {
         ${option('gps', this.gpsTarget === this.mapSelected ? 'Clear route' : 'Set route to start', 'pin', '')}`
     } else if (which === 'garage') {
       html = `<div class="garage-model"><div class="eyebrow">Garage &nbsp; / &nbsp; Paint</div><h1>Kairi <em>R</em></h1>
-        <div class="car-specs"><span>Twin turbo</span><span>RWD</span><span>6 speed</span></div></div>
+        <div class="car-specs"><span>Twin turbo</span><span>AWD</span><span>6 speed</span></div></div>
         <div class="garage-help">${icon('orbit', 22)} Drag to rotate</div>
         <div class="paint-title"><span id="paint-name">${paints[color][0]}</span><small>0${color + 1} / 0${paints.length}</small></div>
         <div class="swatches">${paints.map(([name, hex], i) => `<button data-act="paint" data-index="${i}" aria-label="${name}" aria-pressed="${i === color}" title="${name}" style="--paint:#${hex.toString(16).padStart(6, '0')}">${i === color ? icon('check', 19) : ''}</button>`).join('')}</div>

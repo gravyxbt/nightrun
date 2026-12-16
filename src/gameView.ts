@@ -178,7 +178,7 @@ export class GameView {
       z = -Math.cos(yaw)
     const hood = this.mode === 2 && !this.rear
     const far = this.mode === 1
-    const desired = (hood ? 68 : far ? 59 : 55) + Math.min(10, speed * 0.163) + (car.boosting ? 7 : 0)
+    const desired = (hood ? 68 : far ? 59 : 55) + Math.min(10, speed * 0.163) + 7 * car.boostFlow
     this.field += (desired - this.field) * (1 - Math.exp(-dt * 4.6))
     cam.fov = this.field
     if (cam.view?.enabled) cam.clearViewOffset()
@@ -220,7 +220,7 @@ export class GameView {
   render(car: Car, traffic: RoadUser[], dt: number, race: Race | null = null) {
     uTime.value += dt
     uDriver.value.set(car.x, car.z, Math.sin(car.yaw), Math.cos(car.yaw))
-    uMotion.value.set(+car.braking, +car.boosting, car.speed, +(car.gear === -1))
+    uMotion.value.set(+car.braking, car.boostFlow, car.speed, +(car.gear === -1))
     this.position(car, dt)
     const renderer = this.renderer
     renderer.info.reset()
@@ -239,7 +239,7 @@ export class GameView {
     for (const opponent of this.rivals) opponent.root.visible = false
     this.drizzle.mesh.visible = this.trails.group.visible = false
     this.player.showroom = this.garage
-    this.player.pose(car, dt)
+    this.player.pose(car)
     this.player.root.visible = this.ground.group.visible = false
     const cam = this.camera
     const probePeriod = car.speed < 0.33 ? 9 : fast ? 4 : this.quality < 0.95 ? 3 : 2

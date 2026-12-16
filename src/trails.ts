@@ -730,7 +730,8 @@ export class Trails {
       if (first !== this.particleCount) this.upload(first)
     }
     this.clock.value += dt
-    this.power.value += (+car.boosting - this.power.value) * (1 - Math.exp(-dt * (car.boosting ? 42 : 21)))
+    const jetRate = car.boostFlow > this.power.value ? 42 : 21
+    this.power.value += (car.boostFlow - this.power.value) * (1 - Math.exp(-dt * jetRate))
     this.jets.visible = this.power.value > 0.015
     if (this.jets.visible) {
       const crosswind = car.vx * Math.cos(car.yaw) + car.vz * Math.sin(car.yaw) - 2.36 * car.yawRate
@@ -739,7 +740,7 @@ export class Trails {
       this.jets.rotation.set(car.pitch, -car.yaw, car.roll, 'YXZ')
     }
     const speed = car.speed,
-      skid = SAT((car.slip - 0.26) / 0.53)
+      skid = SAT((car.rearSlip - 0.26) / 0.53)
     this.mark(car, skid)
     this.stripes.visible = this.clock.value < this.lastMark + TRACK_LIFE
     this.lastVX = car.vx

@@ -1,4 +1,4 @@
-import type { Car, DriveInput } from './physics.ts'
+import type { Car } from './physics.ts'
 
 const TAU = 2 * Math.PI
 const REFERENCE_RPM = 3000
@@ -162,10 +162,10 @@ export class GameAudio {
     return { source, filter, gain }
   }
 
-  update(car: Car, input: DriveInput, dt: number) {
+  update(car: Car, dt: number) {
     if (!this.context || !this.master || this.muted || this.paused) return
     const t = this.context.currentTime
-    const load = car.gear === -1 ? input.brake : input.throttle
+    const load = car.throttle
     const rpm = car.rpm * (1 + Math.sin(8.7 * t) * 0.002 + Math.sin(17.2 * t) * 0.0028)
     const rev = limit((rpm - 900) / 7000)
     const speed = limit(car.speed / 80)
@@ -190,21 +190,23 @@ export class GameAudio {
       t,
       0.015,
     )
-    this.jet.gain.gain.setTargetAtTime(this.spool * 0.057 + (car.boosting ? 0.14 : 0), t, 0.079)
+    this.jet.gain.gain.setTargetAtTime(this.spool * 0.057 + 0.14 * car.boostFlow, t, 0.079)
     this.jet.filter.frequency.setTargetAtTime(1300 + 2200 * this.spool, t, 0.06)
 
-    if (car.boosting && !this.wasBoosting) {
+    // Keep a feathered trigger from repeatedly playing the ignition burst.
+    const firing = car.boostFlow > (this.wasBoosting ? 0.06 : 0.24)
+    if (firing && !this.wasBoosting) {
       this.burst(0.29, 0.64, 430, 4270)
       this.note(150, 51, 0.22, 0.45)
     }
     if (car.gear > this.lastGear && this.lastGear > 0 && load > 0.4) {
       this.note(112, 55, 0.11, 0.14)
       this.burst(0.22, 0.145, 1300, 250)
-    } else if (this.lastLoad - load > 0.42 && this.spool > 0.4 && t - this.lastHiss > 0.45) {
+    } else if (this.lastLoad >= 0.35 && load < 0.35 && this.spool > 0.4 && t - this.lastHiss > 0.45) {
       this.lastHiss = t
       this.burst(0.31 * this.spool, 0.48, 4800, 880)
     }
-    this.wasBoosting = car.boosting
+    this.wasBoosting = firing
     this.lastGear = car.gear
     this.lastLoad = load
   }

@@ -65,7 +65,7 @@ test('checkpoint resets stay between the barriers on all courses', () => {
   }
 })
 
-test('a high speed broadside cannot cross a guardrail and recovery returns to a lane', () => {
+test('a high speed head-on hit stays inside the guardrail with a valid road reset', () => {
   const c = new Car()
   c.reset(0, 65, Math.PI * 0.5)
   c.vx = 89
@@ -77,6 +77,28 @@ test('a high speed broadside cannot cross a guardrail and recovery returns to a 
   }
   assert.ok(impact > 80)
   assert.equal(Math.abs(nearestRoad(c, c.yaw).x), 2.6)
+})
+
+test('the car can drive back into a lane after a broadside impact without resetting', () => {
+  for (const side of [-1, 1]) {
+    const car = new Car()
+    car.reset(0, 65, 0)
+    car.vx = side * 89
+    let peak = 0
+    for (let i = 0; i < 420; i++) {
+      // Let the impact resolve, steer off the rail, then turn back down the road.
+      const t = (i - 45) / 120
+      const steer = t < 0 ? 0 : t < 0.7 ? -side : t < 1.5 ? 0 : t < 2 ? side : 0
+      car.step(1 / 120, { throttle: +(t >= 0), steer, boost: false, brake: 0, handbrake: false })
+      const hit = confine(car)
+      peak = Math.max(peak, hit)
+      assert.ok(Math.abs(car.x) < 9.6)
+      if (t >= 0) assert.equal(hit, 0)
+    }
+    assert.ok(peak > 80)
+    assert.ok(Math.abs(car.x * side - 2.6) < 0.8)
+    assert.ok(Math.abs(car.yaw) < 0.08 && car.forwardSpeed > 20)
+  }
 })
 
 test('route warnings react to speed, direction and distance to the corner', () => {

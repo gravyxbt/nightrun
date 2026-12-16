@@ -618,46 +618,56 @@ export class Coupe {
   shell = new T.Group()
   wheels: { mesh: T.Mesh; front: boolean }[] = []
   color = solid(paints[0][1])
-  rolling = 0
   showroom = false
   private hideDriver = { value: 0 }
   private head = new T.Vector2(1, 0)
   private spin = new T.Vector2(1, 0)
   private controls = new T.Vector4()
+  private rearSpin = new T.Vector2(1, 0)
+  private rearControls = new T.Vector4()
   private reduced = { value: 0 }
   private levels: { mesh: T.Mesh; full: T.BufferGeometry; low: T.BufferGeometry }[] = []
   constructor(group: T.Group, env: T.CubeTexture, low: T.Group) {
-    const mat = new T.ShaderMaterial({
-      vertexShader: vertex,
-      fragmentShader: fragment,
-      side: T.DoubleSide,
-      blending: T.CustomBlending,
-      blendSrc: T.SrcAlphaFactor,
-      blendDst: T.OneMinusSrcAlphaFactor,
-      blendSrcAlpha:T.ZeroFactor, blendDstAlpha:T.ZeroFactor,
-      uniforms: {
-        ...shared,
-        spin: { value: this.spin },
-        head: { value: this.head },
-        showroom: this.hideDriver,
-        controls: { value: this.controls },
-        reduced: this.reduced,
-        reflections: { value: env },
-        detailMap: { value: (details ??= detailTexture()) },
-        sidewallMap: { value: (sidewall ??= sidewallTexture()) },
-        paint: { value: this.color },
-      },
-    })
+    const material = (spin: T.Vector2, controls: T.Vector4) =>
+      new T.ShaderMaterial({
+        vertexShader: vertex,
+        fragmentShader: fragment,
+        side: T.DoubleSide,
+        blending: T.CustomBlending,
+        blendSrc: T.SrcAlphaFactor,
+        blendDst: T.OneMinusSrcAlphaFactor,
+        // RGB retains physical glass opacity. Alpha tags this car for
+        // exclusion from the camera's background motion blur.
+        blendSrcAlpha: T.ZeroFactor,
+        blendDstAlpha: T.ZeroFactor,
+        uniforms: {
+          ...shared,
+          spin: { value: spin },
+          head: { value: this.head },
+          showroom: this.hideDriver,
+          controls: { value: controls },
+          reduced: this.reduced,
+          reflections: { value: env },
+          detailMap: { value: (details ??= detailTexture()) },
+          sidewallMap: { value: (sidewall ??= sidewallTexture()) },
+          paint: { value: this.color },
+        },
+      })
+    // Share the shader and textures, with independent tire rotation and
+    // spoke blur so a locked rear wheel stops while the fronts keep rolling.
+    const mat = material(this.spin, this.controls)
+    const rear = material(this.rearSpin, this.rearControls)
     this.root.add(this.shell)
     for (const part of group.children) {
       const wheel = part.name.startsWith('Wheel')
-      const mesh = new T.Mesh(carGeometry(part, wheel), mat)
+      const front = part.name.includes('F')
+      const mesh = new T.Mesh(carGeometry(part, wheel), wheel && !front ? rear : mat)
       const simple = low.getObjectByName(part.name)
       if (simple) this.levels.push({ mesh, full: mesh.geometry, low: carGeometry(simple, wheel) })
       if (wheel) {
         mesh.position.copy(part.position)
         this.root.add(mesh)
-        this.wheels.push({ mesh, front: part.name.includes('F') })
+        this.wheels.push({ mesh, front })
       } else this.shell.add(mesh)
     }
   }
@@ -666,20 +676,22 @@ export class Coupe {
     this.reduced.value = +low
     for (const level of this.levels) level.mesh.geometry = low ? level.low : level.full
   }
-  pose(car: Car, dt: number) {
-    const speed = car.forwardSpeed
+  pose(car: Car) {
     this.root.position.set(car.x, 0.015, car.z)
     this.root.rotation.y = -car.yaw
     this.hideDriver.value = +this.showroom
     const glance = 0.46 * car.steer
     this.head.set(Math.cos(glance), Math.sin(glance))
-    this.rolling -= (speed * dt) / 0.355
-    this.spin.set(Math.cos(this.rolling), Math.sin(this.rolling))
-    this.controls.set(+car.braking, +car.boosting, Math.abs(speed), +(car.gear === -1))
+    const front = -car.frontTravel / 0.355
+    const rear = -car.rearTravel / 0.355
+    this.spin.set(Math.cos(front), Math.sin(front))
+    this.rearSpin.set(Math.cos(rear), Math.sin(rear))
+    this.controls.set(+car.braking, car.boostFlow, Math.abs(car.frontWheelSpeed), +(car.gear === -1))
+    this.rearControls.copy(this.controls).z = Math.abs(car.rearWheelSpeed)
     for (const w of this.wheels) {
       w.mesh.rotation.y = w.front ? -car.steer : 0
     }
     this.shell.rotation.set(car.pitch, 0, car.roll)
-    this.shell.position.y = 0.003 * Math.sin(this.rolling * 0.68) * Math.min(1, car.speed * 0.04)
+    this.shell.position.y = 0.003 * Math.sin(front * 0.68) * Math.min(1, car.speed * 0.04)
   }
 }
