@@ -1,0 +1,14 @@
+.env*
+.playtest/
+assets/NIGHTRUN-comparison.*
+.git/
+.vercel/
+dist/
+exports/
+node_modules/
+sources/
+tests/
+tools/*.py
+tools/models.mjs
+**/*.blend*
+**/__pycache__/
